@@ -22,7 +22,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "9022071337:AAGSbcoV0nWD23SUwtP5GcJz-04gAXoLL
 CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "0").strip()
 CHANNEL_ID = int(CHANNEL_ID_RAW) if CHANNEL_ID_RAW.lstrip("-").isdigit() else 0
 PORT = int(os.getenv("PORT", "10000"))
-RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "[https://dxiscgev2x.onrender.com](https://dxiscgev2x.onrender.com)")
+RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "https://dxiscgev2x.onrender.com").strip()
 
 ADMIN_USERNAMES = {"holoun", "dahqwll1dirt"}
 
