@@ -7,6 +7,9 @@ import sqlite3
 from aiohttp import web, ClientSession
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -16,7 +19,8 @@ from aiogram.types import (
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9022071337:AAGSbcoV0nWD23SUwtP5GcJz-04gAXoLLk8")
-CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
+CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "0").strip()
+CHANNEL_ID = int(CHANNEL_ID_RAW) if CHANNEL_ID_RAW.lstrip("-").isdigit() else 0
 PORT = int(os.getenv("PORT", "10000"))
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "[https://dxiscgev2x.onrender.com](https://dxiscgev2x.onrender.com)")
 
@@ -49,8 +53,14 @@ CREATE TABLE IF NOT EXISTS giveaway (
 conn.commit()
 
 bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
+dp = Dispatcher(storage=MemoryStorage())
 scheduler = AsyncIOScheduler()
+
+
+class NewGiveaway(StatesGroup):
+    title = State()
+    end_date = State()
+    winners = State()
 
 
 def is_admin(user_id: int, username: str | None) -> bool:
@@ -113,11 +123,14 @@ async def pick_winners():
     safe_title = html.escape(title)
 
     if not participants:
-        await bot.send_message(
-            CHANNEL_ID,
-            f"🏁 Розыгрыш «<b>{safe_title}</b>» завершён, но никто не успел записаться.",
-            parse_mode="HTML",
-        )
+        try:
+            await bot.send_message(
+                CHANNEL_ID,
+                f"🏁 Розыгрыш «<b>{safe_title}</b>» завершён, но никто не успел записаться.",
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            await notify_admins(f"⚠️ Не удалось отправить итоги в канал: {html.escape(str(e))}")
         return
 
     count = min(winners_count, len(participants))
@@ -134,7 +147,10 @@ async def pick_winners():
         lines.append(f"{idx}. {mention}")
 
     lines.append("\nПоздравляем! По поводу приза свяжемся в ближайшее время ✨")
-    await bot.send_message(CHANNEL_ID, "\n".join(lines), parse_mode="HTML")
+    try:
+        await bot.send_message(CHANNEL_ID, "\n".join(lines), parse_mode="HTML")
+    except Exception as e:
+        await notify_admins(f"⚠️ Не удалось отправить итоги в канал: {html.escape(str(e))}")
 
 
 def schedule_giveaway(end_dt: datetime.datetime):
@@ -143,7 +159,8 @@ def schedule_giveaway(end_dt: datetime.datetime):
 
 
 @dp.message(Command("start"))
-async def cmd_start(message: Message):
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
     uname = (message.from_user.username or "").lower()
     if uname in ADMIN_USERNAMES:
         cur.execute(
@@ -153,30 +170,112 @@ async def cmd_start(message: Message):
         conn.commit()
         await message.answer(
             "Админ-доступ активен ✅\n\n"
-            "Команды:\n"
-            "/new Название | YYYY-MM-DD HH:MM | кол_во_победителей — запустить розыгрыш\n"
-            "/participants — список и число участников\n"
-            "/draw_now — подвести итоги прямо сейчас"
+            "📋 <b>Команды:</b>\n"
+            "/new — создать новый розыгрыш (по шагам)\n"
+            "/participants — кто и сколько записалось\n"
+            "/draw_now — подвести итоги прямо сейчас\n"
+            "/cancel — отменить создание розыгрыша",
+            parse_mode="HTML",
         )
     else:
         await message.answer("Привет! Чтобы поучаствовать, нажми кнопку под постом с розыгрышем.")
 
 
+@dp.message(Command("cancel"))
+async def cmd_cancel(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("Действие отменено.")
+
+
+# --- ПОШАГОВОЕ СОЗДАНИЕ РОЗЫГРЫША ---
+
 @dp.message(Command("new"))
-async def cmd_new(message: Message):
+async def cmd_new_start(message: Message, state: FSMContext):
     if not is_admin(message.from_user.id, message.from_user.username):
         return
-    try:
-        payload = message.text.split("/new", 1)[1].strip()
-        title, date_str, winners_str = [p.strip() for p in payload.split("|")]
-        end_dt = datetime.datetime.strptime(date_str, "%Y-%m-%d %H:%M")
-        winners_count = int(winners_str)
-        if not title or winners_count < 1:
-            raise ValueError
-    except Exception:
+    if CHANNEL_ID == 0:
         await message.answer(
-            "Неверный формат. Используй так:\n"
-            "/new Название приза | 2026-12-25 20:00 | 1"
+            "⚠️ Не задан <code>CHANNEL_ID</code> в переменных окружения на Render!\n"
+            "Добавь <code>CHANNEL_ID</code> (число вида <code>-1001234567890</code>) в Environment и перезапусти сервис.",
+            parse_mode="HTML",
+        )
+        return
+    await state.set_state(NewGiveaway.title)
+    await message.answer(
+        "<b>Шаг 1 из 3.</b> Напиши название приза (например: <i>Секретный приз</i>).\n"
+        "Чтобы отменить — отправь /cancel",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(NewGiveaway.title)
+async def process_title(message: Message, state: FSMContext):
+    title = (message.text or "").strip()
+    if not title:
+        await message.answer("Напиши название текстом.")
+        return
+    await state.update_data(title=title)
+    await state.set_state(NewGiveaway.end_date)
+    await message.answer(
+        "<b>Шаг 2 из 3.</b> Напиши дату и время окончания в формате:\n"
+        "<code>ДД.ММ.ГГГГ ЧЧ:ММ</code>\n"
+        "Например: <code>25.12.2026 20:00</code>",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(NewGiveaway.end_date)
+async def process_date(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    end_dt = None
+    for fmt in ("%d.%m.%Y %H:%M", "%Y-%m-%d %H:%M"):
+        try:
+            end_dt = datetime.datetime.strptime(raw, fmt)
+            break
+        except ValueError:
+            pass
+    if not end_dt:
+        await message.answer(
+            "Не понял дату. Напиши так:\n<code>25.12.2026 20:00</code>",
+            parse_mode="HTML",
+        )
+        return
+    await state.update_data(end_dt=end_dt.isoformat())
+    await state.set_state(NewGiveaway.winners)
+    await message.answer(
+        "<b>Шаг 3 из 3.</b> Сколько будет победителей? Напиши просто число (например: <code>1</code>).",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(NewGiveaway.winners)
+async def process_winners(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if not raw.isdigit() or int(raw) < 1:
+        await message.answer("Напиши целое число от 1 и выше (например: <code>1</code>).", parse_mode="HTML")
+        return
+
+    winners_count = int(raw)
+    data = await state.get_data()
+    title = data["title"]
+    end_dt = datetime.datetime.fromisoformat(data["end_dt"])
+    await state.clear()
+
+    try:
+        await bot.send_message(
+            CHANNEL_ID,
+            format_post_text(title, end_dt, winners_count),
+            reply_markup=join_keyboard(0),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        await message.answer(
+            f"❌ Не удалось опубликовать пост в канале (<code>{CHANNEL_ID}</code>).\n"
+            f"Ошибка: <code>{html.escape(str(e))}</code>\n\n"
+            "Проверь, что:\n"
+            "1. Бот добавлен в админы канала с правом публиковать сообщения.\n"
+            "2. В Render указан правильный <code>CHANNEL_ID</code> (начинается с <code>-100</code>).",
+            parse_mode="HTML",
         )
         return
 
@@ -189,14 +288,10 @@ async def cmd_new(message: Message):
     conn.commit()
     schedule_giveaway(end_dt)
 
-    await bot.send_message(
-        CHANNEL_ID,
-        format_post_text(title, end_dt, winners_count),
-        reply_markup=join_keyboard(0),
-        parse_mode="HTML",
-    )
-    await message.answer("Розыгрыш запущен и пост опубликован в канале ✅")
+    await message.answer("Готово! Розыгрыш запущен и пост опубликован в канале ✅")
 
+
+# --- УЧАСТИЕ И ПРОСМОТР ---
 
 @dp.callback_query(F.data == "join_giveaway")
 async def on_join(callback: CallbackQuery):
@@ -257,6 +352,8 @@ async def cmd_draw_now(message: Message):
     await pick_winners()
     await message.answer("Итоги подведены ✅")
 
+
+# --- ВЕБ-СЕРВЕР И САМОПИНГ ДЛЯ RENDER ---
 
 async def self_ping():
     if not RENDER_URL:
