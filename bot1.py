@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import html
 import os
 import random
 import sqlite3
@@ -14,9 +15,8 @@ from aiogram.types import (
 )
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-# Берём настройки из переменных окружения Render
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9022071337:AAGSbcoV0nWD23SUwtP5GcJz-04gAXoLLk8")
-CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))  # Например: -1001234567890
+CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
 PORT = int(os.getenv("PORT", "10000"))
 
 ADMIN_USERNAMES = {"holoun", "dahqwll1dirt"}
@@ -73,11 +73,22 @@ def join_keyboard(count: int = 0) -> InlineKeyboardMarkup:
     )
 
 
+def format_post_text(title: str, end_dt: datetime.datetime, winners_count: int) -> str:
+    safe_title = html.escape(title)
+    return (
+        f"🎁 <b>РОЗЫГРЫШ: {safe_title}</b>\n\n"
+        f"🏆 Победителей: <b>{winners_count}</b>\n"
+        f"📅 Итоги: <b>{end_dt.strftime('%d.%m.%Y в %H:%M')}</b>\n\n"
+        f"Жми кнопку «Участвовать» ниже, чтобы попасть в список.\n"
+        f"Всем удачи 🔥"
+    )
+
+
 async def notify_admins(text: str):
     rows = cur.execute("SELECT user_id FROM admins").fetchall()
     for (admin_id,) in rows:
         try:
-            await bot.send_message(admin_id, text)
+            await bot.send_message(admin_id, text, parse_mode="HTML")
         except Exception:
             pass
 
@@ -98,9 +109,13 @@ async def pick_winners():
     cur.execute("UPDATE giveaway SET finished = 1 WHERE id = 1")
     conn.commit()
 
+    safe_title = html.escape(title)
+
     if not participants:
         await bot.send_message(
-            CHANNEL_ID, f"Розыгрыш «{title}» завершён, но участников не оказалось."
+            CHANNEL_ID,
+            f"🏁 Розыгрыш «<b>{safe_title}</b>» завершён, но никто не успел записаться.",
+            parse_mode="HTML",
         )
         return
 
@@ -108,14 +123,16 @@ async def pick_winners():
     winners = random.sample(participants, k=count)
 
     lines = [
-        f"🎉 Итоги розыгрыша «{title}»!",
-        f"Всего участников: {len(participants)}\n",
-        "Победители:",
+        f"🎉 <b>ИТОГИ РОЗЫГРЫША «{safe_title}»</b>\n",
+        f"👥 Всего участников: <b>{len(participants)}</b>",
+        "🏆 Победители:\n",
     ]
     for idx, (uid, uname, fname) in enumerate(winners, start=1):
-        mention = f"@{uname}" if uname else f'<a href="tg://user?id={uid}">{fname}</a>'
+        safe_name = html.escape(fname or "Участник")
+        mention = f"@{uname}" if uname else f'<a href="tg://user?id={uid}">{safe_name}</a>'
         lines.append(f"{idx}. {mention}")
 
+    lines.append("\nПоздравляем! По поводу приза свяжемся в ближайшее время ✨")
     await bot.send_message(CHANNEL_ID, "\n".join(lines), parse_mode="HTML")
 
 
@@ -134,14 +151,14 @@ async def cmd_start(message: Message):
         )
         conn.commit()
         await message.answer(
-            "Привет, админ! Доступ подтверждён.\n"
+            "Админ-доступ активен ✅\n\n"
             "Команды:\n"
             "/new Название | YYYY-MM-DD HH:MM | кол_во_победителей — запустить розыгрыш\n"
-            "/participants — кто и сколько человек записалось\n"
-            "/draw_now — выбрать победителей прямо сейчас"
+            "/participants — список и число участников\n"
+            "/draw_now — подвести итоги прямо сейчас"
         )
     else:
-        await message.answer("Привет! Нажмите кнопку «Участвовать» под постом с розыгрышем.")
+        await message.answer("Привет! Чтобы поучаствовать, нажми кнопку под постом с розыгрышем.")
 
 
 @dp.message(Command("new"))
@@ -153,12 +170,12 @@ async def cmd_new(message: Message):
         title, date_str, winners_str = [p.strip() for p in payload.split("|")]
         end_dt = datetime.datetime.strptime(date_str, "%Y-%m-%d %H:%M")
         winners_count = int(winners_str)
-        if winners_count < 1:
+        if not title or winners_count < 1:
             raise ValueError
     except Exception:
         await message.answer(
-            "Неверный формат. Пример:\n"
-            "/new Секретный приз | 2026-12-25 20:00 | 1"
+            "Неверный формат. Используй так:\n"
+            "/new Название приза | 2026-12-25 20:00 | 1"
         )
         return
 
@@ -173,27 +190,24 @@ async def cmd_new(message: Message):
 
     await bot.send_message(
         CHANNEL_ID,
-        f"🎁 Розыгрыш: <b>{title}</b>\n"
-        f"Победителей: <b>{winners_count}</b>\n"
-        f"Итоги: <b>{end_dt.strftime('%d.%m.%Y %H:%M')}</b>\n\n"
-        f"Жмите кнопку ниже, чтобы участвовать!",
+        format_post_text(title, end_dt, winners_count),
         reply_markup=join_keyboard(0),
         parse_mode="HTML",
     )
-    await message.answer("Розыгрыш создан и опубликован в канале.")
+    await message.answer("Розыгрыш запущен и пост опубликован в канале ✅")
 
 
 @dp.callback_query(F.data == "join_giveaway")
 async def on_join(callback: CallbackQuery):
     row = cur.execute("SELECT finished FROM giveaway WHERE id = 1").fetchone()
     if not row or row[0] == 1:
-        await callback.answer("Этот розыгрыш уже завершён.", show_alert=True)
+        await callback.answer("Розыгрыш уже завершён.", show_alert=True)
         return
 
     u = callback.from_user
     exists = cur.execute("SELECT 1 FROM users WHERE user_id = ?", (u.id,)).fetchone()
     if exists:
-        await callback.answer("Вы уже участвуете!", show_alert=False)
+        await callback.answer("Ты уже в списке участников!", show_alert=False)
         return
 
     cur.execute(
@@ -203,17 +217,15 @@ async def on_join(callback: CallbackQuery):
     conn.commit()
 
     count = get_participants_count()
-    # Обновляем цифру на кнопке в посте
     try:
         await callback.message.edit_reply_markup(reply_markup=join_keyboard(count))
     except Exception:
         pass
 
-    # Уведомляем админов о новом участнике
-    u_label = f"@{u.username}" if u.username else u.full_name
-    await notify_admins(f"➕ Новый участник: {u_label} (всего: {count})")
+    u_label = f"@{u.username}" if u.username else html.escape(u.full_name or "Без имени")
+    await notify_admins(f"➕ Новый участник: {u_label} (всего: <b>{count}</b>)")
 
-    await callback.answer("Вы записаны в участники! Удачи!", show_alert=False)
+    await callback.answer("Ты в списке участников! Удачи!", show_alert=False)
 
 
 @dp.message(Command("participants"))
@@ -225,13 +237,14 @@ async def cmd_participants(message: Message):
         await message.answer("Участников пока нет (0 человек).")
         return
 
-    text_lines = [f"👥 Всего участников: {len(rows)}\n"]
+    lines = [f"👥 Всего участников: <b>{len(rows)}</b>\n"]
     for i, (uid, uname, fname) in enumerate(rows[:100], start=1):
+        safe_name = html.escape(fname or "Без имени")
         u_str = f"@{uname}" if uname else "без @username"
-        text_lines.append(f"{i}. {fname} ({u_str}, ID: {uid})")
+        lines.append(f"{i}. {safe_name} ({u_str}, ID: <code>{uid}</code>)")
     if len(rows) > 100:
-        text_lines.append(f"...и ещё {len(rows) - 100} человек.")
-    await message.answer("\n".join(text_lines))
+        lines.append(f"\n...и ещё {len(rows) - 100} человек.")
+    await message.answer("\n".join(lines), parse_mode="HTML")
 
 
 @dp.message(Command("draw_now"))
@@ -241,10 +254,9 @@ async def cmd_draw_now(message: Message):
     cur.execute("UPDATE giveaway SET finished = 0 WHERE id = 1")
     conn.commit()
     await pick_winners()
-    await message.answer("Итоги подведены.")
+    await message.answer("Итоги подведены ✅")
 
 
-# Веб-сервер для Render (чтобы сервис не падал по health check)
 async def handle_health(request):
     return web.Response(text="Bot is running!")
 
