@@ -19,7 +19,7 @@ from aiogram.types import (
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9022071337:AAGSbcoV0nWD23SUwtP5GcJz-04gAXoLLk8")
-CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "0").strip()
+CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "-1003249415490").strip()
 CHANNEL_ID = int(CHANNEL_ID_RAW) if CHANNEL_ID_RAW.lstrip("-").isdigit() else 0
 PORT = int(os.getenv("PORT", "10000"))
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "https://dxiscgev2x.onrender.com").strip()
