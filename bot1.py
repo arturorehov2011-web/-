@@ -4,7 +4,7 @@ import html
 import os
 import random
 import sqlite3
-from aiohttp import web
+from aiohttp import web, ClientSession
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (
@@ -18,6 +18,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9022071337:AAGSbcoV0nWD23SUwtP5GcJz-04gAXoLLk8")
 CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
 PORT = int(os.getenv("PORT", "10000"))
+RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "[https://dxiscgev2x.onrender.com](https://dxiscgev2x.onrender.com)")
 
 ADMIN_USERNAMES = {"holoun", "dahqwll1dirt"}
 
@@ -257,6 +258,17 @@ async def cmd_draw_now(message: Message):
     await message.answer("Итоги подведены ✅")
 
 
+async def self_ping():
+    if not RENDER_URL:
+        return
+    try:
+        async with ClientSession() as session:
+            async with session.get(RENDER_URL) as resp:
+                await resp.text()
+    except Exception:
+        pass
+
+
 async def handle_health(request):
     return web.Response(text="Bot is running!")
 
@@ -280,6 +292,9 @@ async def main():
             schedule_giveaway(end_dt)
         else:
             await pick_winners()
+
+    if RENDER_URL:
+        scheduler.add_job(self_ping, "interval", minutes=10)
 
     scheduler.start()
     await dp.start_polling(bot)
